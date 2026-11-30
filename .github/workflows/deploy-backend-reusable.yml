@@ -27,8 +27,18 @@ on:
         description: 'The name of the environment to deploy to'
         required: true
         type: string
-      extra-app-settings:
-        description: 'App settings that only this API needs, one NAME=value per line. Not for secrets: the values are visible in the caller workflow and its variables'
+      app-settings-from-variables:
+        description: 'App settings that only this API needs, one SETTING_NAME=VARIABLE_NAME per line. The value is read from the variable of that name on the GitHub environment (or the repository). Not for secrets'
+        required: false
+        type: string
+        default: ''
+      app-settings-file:
+        description: 'Path in the caller repository to a file with app settings that only this API needs, one SETTING_NAME=value per line. Blank lines and lines that start with # are skipped. Not for secrets'
+        required: false
+        type: string
+        default: ''
+      managed-app-setting-prefixes:
+        description: 'Prefixes of the app settings that app-settings-from-variables and app-settings-file own, one per line, for example Unit4__. A setting on the app with one of these prefixes that neither of them gives a value is removed'
         required: false
         type: string
         default: ''
@@ -132,37 +142,135 @@ jobs:
             "Messaging__FullyQualifiedNamespace=${{ vars.SERVICE_BUS_NAMESPACE }}" \
             "ASPNETCORE_ENVIRONMENT=${{ vars.ASPNETCORE_ENVIRONMENT }}"
 
-      - name: Configure extra app settings
-        # Settings that only one API needs, passed by the caller as lines of NAME=value.
-        # A line with an empty value sets the setting to an empty string.
-        if: inputs.extra-app-settings != ''
+      - name: Configure API-specific app settings
+        # Settings that only one API needs, from two sources:
+        # - app-settings-file: lines of SETTING_NAME=value in a file in the caller repository.
+        # - app-settings-from-variables: lines of SETTING_NAME=VARIABLE_NAME. The value is read here,
+        #   where the variables of the GitHub environment are in scope. A caller cannot read them
+        #   itself: its job has no environment. A variable wins over the file.
+        # A setting without a value is removed from the app, and so is every setting on the app that
+        # starts with a managed prefix and is no longer given a value. An environment without the
+        # variables and with an empty file then runs as if the settings were never there.
+        if: inputs.app-settings-from-variables != '' || inputs.app-settings-file != ''
         env:
-          EXTRA_APP_SETTINGS: ${{ inputs.extra-app-settings }}
+          SETTING_VARIABLES: ${{ inputs.app-settings-from-variables }}
+          SETTINGS_FILE: ${{ inputs.app-settings-file }}
+          MANAGED_PREFIXES: ${{ inputs.managed-app-setting-prefixes }}
+          VARIABLES_JSON: ${{ toJSON(vars) }}
         run: |
-          settings=()
-          while IFS= read -r line; do
-            # Drop a carriage return and the spaces around the line.
-            line="${line%$'\r'}"
-            line="${line#"${line%%[![:space:]]*}"}"
-            line="${line%"${line##*[![:space:]]}"}"
-            [ -z "$line" ] && continue
-            name="${line%%=*}"
-            if [ "$name" = "$line" ] || ! [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_.:-]*$ ]]; then
-              echo "::error::extra-app-settings has a line that is not NAME=value."
+          name_pattern='^[A-Za-z_][A-Za-z0-9_.:-]*$'
+          declare -A desired
+          declare -A without_value
+
+          trim() {
+            local text="${1%$'\r'}"
+            text="${text#"${text%%[![:space:]]*}"}"
+            printf '%s' "${text%"${text##*[![:space:]]}"}"
+          }
+
+          if [ -n "$SETTINGS_FILE" ]; then
+            if [ ! -f "$SETTINGS_FILE" ]; then
+              echo "::error::app-settings-file does not exist: $SETTINGS_FILE"
               exit 1
             fi
-            settings+=("$line")
-          done <<< "$EXTRA_APP_SETTINGS"
-          if [ "${#settings[@]}" -eq 0 ]; then
-            echo "extra-app-settings has no settings, skipping."
-            exit 0
+            while IFS= read -r line || [ -n "$line" ]; do
+              line="$(trim "$line")"
+              case "$line" in ''|'#'*) continue ;; esac
+              name="${line%%=*}"
+              if [ "$name" = "$line" ] || ! [[ "$name" =~ $name_pattern ]]; then
+                echo "::error::$SETTINGS_FILE has a line that is not SETTING_NAME=value."
+                exit 1
+              fi
+              if [ -n "${desired[$name]+set}" ]; then
+                echo "::error::$SETTINGS_FILE has $name twice."
+                exit 1
+              fi
+              desired[$name]="${line#*=}"
+            done < "$SETTINGS_FILE"
           fi
-          az webapp config appsettings set \
+
+          if [ -n "$SETTING_VARIABLES" ]; then
+            if ! command -v jq > /dev/null; then
+              echo "::error::jq is needed to read the variables."
+              exit 1
+            fi
+            while IFS= read -r line; do
+              line="$(trim "$line")"
+              [ -z "$line" ] && continue
+              name="${line%%=*}"
+              variable="${line#*=}"
+              if [ "$name" = "$line" ] \
+                || ! [[ "$name" =~ $name_pattern ]] \
+                || ! [[ "$variable" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+                echo "::error::app-settings-from-variables has a line that is not SETTING_NAME=VARIABLE_NAME."
+                exit 1
+              fi
+              value="$(jq -r --arg key "$variable" '.[$key] // ""' <<< "$VARIABLES_JSON")"
+              if [ -n "$value" ]; then
+                desired[$name]="$value"
+              elif [ -z "${desired[$name]+set}" ]; then
+                without_value[$name]=1
+              fi
+            done <<< "$SETTING_VARIABLES"
+          fi
+
+          # A setting with an empty value in the file is removed, like a variable without a value.
+          for name in "${!desired[@]}"; do
+            if [ -z "${desired[$name]}" ]; then
+              without_value[$name]=1
+              unset "desired[$name]"
+            fi
+          done
+
+          prefixes=()
+          while IFS= read -r line; do
+            line="$(trim "$line")"
+            [ -n "$line" ] && prefixes+=("$line")
+          done <<< "$MANAGED_PREFIXES"
+
+          # Only a setting the app has is removed: one without a value, or one under a managed
+          # prefix that is no longer given a value.
+          current="$(az webapp config appsettings list \
             --resource-group ${{ vars.RESOURCE_GROUP_NAME }} \
             --name ${{ vars.APP_NAME }} \
-            --settings "${settings[@]}" \
-            --output none
-          echo "Set ${#settings[@]} extra app settings."
+            --query "[].name" --output tsv)"
+          removed=()
+          while IFS= read -r name; do
+            name="$(trim "$name")"
+            [ -z "$name" ] && continue
+            [ -n "${desired[$name]+set}" ] && continue
+            if [ -n "${without_value[$name]+set}" ]; then
+              removed+=("$name")
+              continue
+            fi
+            for prefix in "${prefixes[@]}"; do
+              if [[ "$name" == "$prefix"* ]]; then
+                removed+=("$name")
+                break
+              fi
+            done
+          done <<< "$current"
+
+          settings=()
+          for name in "${!desired[@]}"; do
+            settings+=("$name=${desired[$name]}")
+          done
+
+          if [ "${#settings[@]}" -gt 0 ]; then
+            az webapp config appsettings set \
+              --resource-group ${{ vars.RESOURCE_GROUP_NAME }} \
+              --name ${{ vars.APP_NAME }} \
+              --settings "${settings[@]}" \
+              --output none
+          fi
+          if [ "${#removed[@]}" -gt 0 ]; then
+            az webapp config appsettings delete \
+              --resource-group ${{ vars.RESOURCE_GROUP_NAME }} \
+              --name ${{ vars.APP_NAME }} \
+              --setting-names "${removed[@]}" \
+              --output none
+          fi
+          echo "Set ${#settings[@]} API-specific app settings, removed ${#removed[@]}."
 
       - name: Configure messaging admin key
         # Skipped for callers that do not pass the secret. Without the key the admin endpoints stay locked.
