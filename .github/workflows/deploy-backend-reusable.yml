@@ -27,6 +27,11 @@ on:
         description: 'The name of the environment to deploy to'
         required: true
         type: string
+      extra-app-settings:
+        description: 'App settings that only this API needs, one NAME=value per line. Not for secrets: the values are visible in the caller workflow and its variables'
+        required: false
+        type: string
+        default: ''
     secrets:
       APPLICATIONINSIGHTS_CONNECTIONSTRING:
         description: 'Secret used for Azure Application Insights connection'
@@ -126,6 +131,38 @@ jobs:
             "ServiceBus__SubscriptionName=${{ vars.SERVICE_BUS_SUBSCRIPTION }}" \
             "Messaging__FullyQualifiedNamespace=${{ vars.SERVICE_BUS_NAMESPACE }}" \
             "ASPNETCORE_ENVIRONMENT=${{ vars.ASPNETCORE_ENVIRONMENT }}"
+
+      - name: Configure extra app settings
+        # Settings that only one API needs, passed by the caller as lines of NAME=value.
+        # A line with an empty value sets the setting to an empty string.
+        if: inputs.extra-app-settings != ''
+        env:
+          EXTRA_APP_SETTINGS: ${{ inputs.extra-app-settings }}
+        run: |
+          settings=()
+          while IFS= read -r line; do
+            # Drop a carriage return and the spaces around the line.
+            line="${line%$'\r'}"
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            [ -z "$line" ] && continue
+            name="${line%%=*}"
+            if [ "$name" = "$line" ] || ! [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_.:-]*$ ]]; then
+              echo "::error::extra-app-settings has a line that is not NAME=value."
+              exit 1
+            fi
+            settings+=("$line")
+          done <<< "$EXTRA_APP_SETTINGS"
+          if [ "${#settings[@]}" -eq 0 ]; then
+            echo "extra-app-settings has no settings, skipping."
+            exit 0
+          fi
+          az webapp config appsettings set \
+            --resource-group ${{ vars.RESOURCE_GROUP_NAME }} \
+            --name ${{ vars.APP_NAME }} \
+            --settings "${settings[@]}" \
+            --output none
+          echo "Set ${#settings[@]} extra app settings."
 
       - name: Configure messaging admin key
         # Skipped for callers that do not pass the secret. Without the key the admin endpoints stay locked.
