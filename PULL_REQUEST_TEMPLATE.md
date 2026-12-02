@@ -1,3 +1,18 @@
+## Dependent Changes
+
+<!-- ⚠️ Does this PR require changes in other repositories? If so, describe the necessary changes and link to any corresponding PRs. Also state whether those PRs should be merged before or after this one.
+
+Examples of possible dependent changes:
+- Corresponding changes in frontend or backend
+- Updates to APIs that subscribe to events that have changed
+-->
+
+If this PR requires changes in other repos, fill out the table below. Otherwise, feel free to delete this section.
+
+| Repo | Required changes | PR link | Merge order (if applicable) |
+| ---- | ----------------- | ------- | ---------------------------------- |
+|      |                   |         |                                    |
+
 ## Description
 
 Please include a summary of the changes and the related issue. Please also include relevant motivation and context. List any dependencies that are required for this change.
@@ -12,7 +27,7 @@ Please delete options that are not relevant.
 
 - [ ] Bug fix (non-breaking change which fixes an issue)
 - [ ] New feature (non-breaking change which adds functionality)
-- [ ] Breaking change (fix or feature that would cause existing functionality to not work as expected)
+- [ ] Breaking change (See 'Dependent Changes' section above)
 - [ ] Chore (refactoring, adding tests, etc.)
 - [ ] This change requires a documentation update
 
