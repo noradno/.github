@@ -59,7 +59,7 @@ Please describe the tests that you ran to verify your changes. Provide instructi
 
 ## [optional] What gif best describes this PR or how it makes you feel?
 
-![GIF description](URL to GIF)
+
 
 <!--
   Before submitting a Pull Request, please ensure you've done the following:
