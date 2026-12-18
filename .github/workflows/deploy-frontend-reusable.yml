@@ -96,7 +96,12 @@ jobs:
           USER_API_SUBSCRIPTION_KEY: ${{ secrets.USER_API_SUBSCRIPTION_KEY }}
           APPLICATIONINSIGHTS_CONNECTIONSTRING: ${{ secrets.APPLICATIONINSIGHTS_CONNECTIONSTRING }}
           ENTRA_EXTERNAL_ID_CLIENT_SECRET: ${{ secrets.ENTRA_EXTERNAL_ID_CLIENT_SECRET }}
+          ENTRA_EXTERNAL_ID_AUTHORITY: ${{ vars.ENTRA_EXTERNAL_ID_AUTHORITY }}
         run: |
+          if [ -z "$ENTRA_EXTERNAL_ID_AUTHORITY" ]; then
+            echo "::error::The variable ENTRA_EXTERNAL_ID_AUTHORITY is not set for this environment"
+            exit 1
+          fi
           az webapp config appsettings set \
             --resource-group ${{ vars.RESOURCE_GROUP_NAME }} \
             --name ${{ vars.APP_NAME }} \
@@ -124,7 +129,7 @@ jobs:
             "APPLICATIONINSIGHTS_CONNECTIONSTRING=$APPLICATIONINSIGHTS_CONNECTIONSTRING" \
             ENTRA_EXTERNAL_ID_TENANT_ID=${{ vars.ENTRA_EXTERNAL_ID_TENANT_ID }} \
             ENTRA_EXTERNAL_ID_CLIENT_ID=${{ vars.ENTRA_EXTERNAL_ID_CLIENT_ID }} \
-            ENTRA_EXTERNAL_ID_AUTHORITY=${{ vars.ENTRA_EXTERNAL_ID_AUTHORITY }} \
+            "ENTRA_EXTERNAL_ID_AUTHORITY=$ENTRA_EXTERNAL_ID_AUTHORITY" \
             "ENTRA_EXTERNAL_ID_CLIENT_SECRET=$ENTRA_EXTERNAL_ID_CLIENT_SECRET"
 
       - name: Configure App Service startup command
