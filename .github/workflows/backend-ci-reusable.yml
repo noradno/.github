@@ -76,8 +76,11 @@ env:
   CI_SCRIPTS_CHECKOUT_PATH: .ci-scripts
   CI_SCRIPTS_DIRECTORY: .github/scripts
   # Override the profile names for every docker compose invocation
-  COMPOSE_DEFAULT_PROFILE: default
+  COMPOSE_API_PROFILE: api
+  COMPOSE_API_DATABASE_PROFILE: api-database
+  COMPOSE_API_HEALTH_PROFILE: api-health
   COMPOSE_TEST_PROFILE: test
+  COMPOSE_TEST_DEPENDENCIES_PROFILE: test-dependencies
   CONTAINER_REGISTRY_URI: ${{ inputs.container-registry-hostname }}${{ inputs.container-registry-suffix }}
   # Read by the caller's docker-compose.yml: pulls mcr.microsoft.com images (SQL Server and the Dockerfile's base images)
   # through the ACR artifact cache instead of MCR. Requires the cache rule <registry>/<target-repository>/* => mcr.microsoft.com/*.
@@ -98,6 +101,9 @@ env:
   # Analyzer plugins and the JRE, which the scanner downloads from the server
   SONAR_CACHE_KEY_PREFIX: sonar-
   SONAR_CACHE_PATH: ~/.sonar/cache
+  # The scanner tool itself, installed under the runner's temp directory and cached per version
+  SONAR_SCANNER_CACHE_KEY_PREFIX: dotnet-sonarscanner-
+  SONAR_SCANNER_TOOL_DIRECTORY: sonar-scanner
   SONAR_SCANNER_VERSION: 12.0.0
   # Passed as TargetRuntimeIdentifier to native builds, matching the RID the caller's Dockerfile builds for.
   # The caller's Directory.Build.props turns it into a per project RuntimeIdentifier, as a solution build rejects one (NETSDK1134).
@@ -197,17 +203,23 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ env.SONAR_CACHE_KEY_PREFIX }}
 
+      # No restore-keys: another version in the tool path would make the install fail as already installed
+      - name: Cache SonarScanner for .NET
+        id: cache-sonar-scanner
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/${{ env.SONAR_SCANNER_TOOL_DIRECTORY }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.SONAR_SCANNER_CACHE_KEY_PREFIX }}${{ env.SONAR_SCANNER_VERSION }}
+
       - name: Install SonarScanner for .NET
+        if: steps.cache-sonar-scanner.outputs.cache-hit != 'true'
         run: |
           dotnet tool install dotnet-sonarscanner \
             --version "$SONAR_SCANNER_VERSION" \
-            --tool-path "$RUNNER_TEMP/sonar-scanner"
-          echo "$RUNNER_TEMP/sonar-scanner" >> "$GITHUB_PATH"
+            --tool-path "$RUNNER_TEMP/$SONAR_SCANNER_TOOL_DIRECTORY"
 
-      - name: Restore
-        run: dotnet restore /p:TargetRuntimeIdentifier="$TARGET_RUNTIME_IDENTIFIER"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Add SonarScanner for .NET to PATH
+        run: echo "$RUNNER_TEMP/$SONAR_SCANNER_TOOL_DIRECTORY" >> "$GITHUB_PATH"
 
       # SonarScanner for .NET doesn't read sonar-project.properties and fails its end step when the file exists,
       # so the caller's settings are passed as begin arguments instead and the file is removed from the workspace.
@@ -231,11 +243,12 @@ jobs:
       - name: Build
         run: |
           dotnet build \
-            --no-restore \
             --no-incremental \
             --configuration Release \
             /p:CSharpier_Bypass=true \
             /p:TargetRuntimeIdentifier="$TARGET_RUNTIME_IDENTIFIER"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # .sonarqube holds the analysis config and the analyzer results the end step reads.
       # The scanner always names it .sonarqube, SonarQube Cloud included.
@@ -304,12 +317,23 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ env.SONAR_CACHE_KEY_PREFIX }}
 
+      # No restore-keys: another version in the tool path would make the install fail as already installed
+      - name: Cache SonarScanner for .NET
+        id: cache-sonar-scanner
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/${{ env.SONAR_SCANNER_TOOL_DIRECTORY }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.SONAR_SCANNER_CACHE_KEY_PREFIX }}${{ env.SONAR_SCANNER_VERSION }}
+
       - name: Install SonarScanner for .NET
+        if: steps.cache-sonar-scanner.outputs.cache-hit != 'true'
         run: |
           dotnet tool install dotnet-sonarscanner \
             --version "$SONAR_SCANNER_VERSION" \
-            --tool-path "$RUNNER_TEMP/sonar-scanner"
-          echo "$RUNNER_TEMP/sonar-scanner" >> "$GITHUB_PATH"
+            --tool-path "$RUNNER_TEMP/$SONAR_SCANNER_TOOL_DIRECTORY"
+
+      - name: Add SonarScanner for .NET to PATH
+        run: echo "$RUNNER_TEMP/$SONAR_SCANNER_TOOL_DIRECTORY" >> "$GITHUB_PATH"
 
       # The checkout restored sonar-project.properties, which fails the end step; its settings were passed to begin
       - name: End SonarCloud analysis
@@ -385,15 +409,14 @@ jobs:
       # Pulling the image takes a while too, so the whole start runs in the background; the job continues with
       # the build, and the "Wait for Docker databases" step waits for it before anything depends on the databases.
       # Output is written to a file, so the background process doesn't hold the step's output open.
-      # api depends on sqlserver, tests depend on sqlserver-test.
+      # api depends on sqlserver, tests depend on sqlserver-test and servicebus-emulator-test.
       - name: Start Docker databases in the background
         run: |
           nohup bash -c '
             docker compose \
-              --profile "$COMPOSE_DEFAULT_PROFILE" \
-              --profile "$COMPOSE_TEST_PROFILE" \
-              up --detach \
-              sqlserver sqlserver-test
+              --profile "$COMPOSE_DATABASE_PROFILE" \
+              --profile "$COMPOSE_TEST_DEPENDENCIES_PROFILE" \
+              up --detach
             # Written to a temporary file first, so the wait step never reads a partly written exit code
             echo $? > "$RUNNER_TEMP/databases-exit-code.tmp"
             mv "$RUNNER_TEMP/databases-exit-code.tmp" "$RUNNER_TEMP/databases-exit-code"
@@ -412,9 +435,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           docker compose \
-            --profile $COMPOSE_DEFAULT_PROFILE \
+            --profile $COMPOSE_API_PROFILE \
             --profile $COMPOSE_TEST_PROFILE \
-            build api tests
+            build
 
       # Waits for the background start of the databases, as compose would otherwise try to create them again for
       # the services that depend on them. Only waits for the containers to be created; the services' depends_on
@@ -434,8 +457,8 @@ jobs:
           Database__Reset: true # Reset database in order to also test Migration Runner in CI
         run: |
           docker compose \
-            --profile $COMPOSE_DEFAULT_PROFILE \
-            up --detach api
+            --profile $COMPOSE_API_PROFILE \
+            up --detach
 
       # run exits with the test container's exit code, so a test failure fails the step
       - name: Run test container
@@ -476,23 +499,15 @@ jobs:
           reporter: dotnet-trx
           use-actions-summary: false
 
-      # The job runs in the caller's repository, so this repository's scripts must be checked out explicitly.
-      # job.workflow_* point at the commit of this reusable workflow, so the script always matches the workflow version.
-      # Checked out after the image build, as the folder is inside the workspace and would otherwise end up in the build context.
-      - name: Checkout CI scripts
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: ${{ env.CI_SCRIPTS_CHECKOUT_PATH }}
-          sparse-checkout: ${{ env.CI_SCRIPTS_DIRECTORY }}
-          fetch-depth: 1
-          persist-credentials: false
-
       # This health check already covers migrations, but a failure only shows up slowly and without a clear reason.
       # TODO: Add a check on migrations against an empty database once migrations is handled in an init container
+      # Runs the caller's one-shot api-health curl service, which exits 0 once the API answers its health endpoint.
       - name: Check API health
-        run: bash "$CI_SCRIPTS_CHECKOUT_PATH/$CI_SCRIPTS_DIRECTORY/api-health-check.sh" "$API_CONTAINER_NAME"
+        run: |
+          docker compose \
+          --profile $COMPOSE_API_HEALTH_PROFILE \
+          up --abort-on-container-exit \
+          --exit-code-from api-health
 
       # Tags the image the running API container was started from, so exactly the tested image is pushed.
       # The image is named after the API container, set by the api-container-name input.
