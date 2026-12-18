@@ -51,6 +51,17 @@ on:
         description: 'The runner label to run the jobs on'
         required: true
         type: string
+      # Read by the caller's docker-compose.yml for the tests service, where they override the caller's .env values
+      tests-container-results-directory:
+        description: 'The absolute path of the directory the tests container writes the test results and coverage reports to'
+        required: false
+        type: string
+        default: /test-results
+      tests-coverage-output-file-name:
+        description: 'The file name of the Cobertura coverage report each test application writes'
+        required: false
+        type: string
+        default: coverage.cobertura.xml
       # The version control system identifier: pr-<number> when triggered by a pull request, otherwise the branch name
       # to be used when tagging images in order to uniquely identify them based on the branch or pull request
       vcs-identifier:
@@ -111,6 +122,9 @@ env:
   # Artifact with the TRX test results and Cobertura coverage reports, handed from the tests to the SonarCloud scan
   TEST_RESULTS_ARTIFACT_NAME: test-results
   TEST_RESULTS_DIRECTORY: "TestResults"
+  # Read by the caller's docker-compose.yml for the tests service's results directory and coverage report file name
+  TESTS_CONTAINER_RESULTS_DIRECTORY: ${{ inputs.tests-container-results-directory }}
+  TESTS_COVERAGE_OUTPUT_FILE_NAME: ${{ inputs.tests-coverage-output-file-name }}
 
 jobs:
   format-check:
@@ -237,7 +251,7 @@ jobs:
           rm -rf sonar-project.properties "$CI_SCRIPTS_CHECKOUT_PATH"
           dotnet sonarscanner begin \
             "${args[@]}" \
-            "/d:sonar.cs.cobertura.reportsPaths=$RUNNER_TEMP/$TEST_RESULTS_DIRECTORY/**/coverage.cobertura.xml" \
+            "/d:sonar.cs.cobertura.reportsPaths=$RUNNER_TEMP/$TEST_RESULTS_DIRECTORY/**/$TESTS_COVERAGE_OUTPUT_FILE_NAME" \
             "/d:sonar.token=$SONAR_TOKEN"
 
       - name: Build
@@ -476,7 +490,7 @@ jobs:
         run: |
           docker compose \
             --profile $COMPOSE_TEST_PROFILE \
-            cp tests:/test-results "$TEST_RESULTS_DIRECTORY"
+            cp "tests:$TESTS_CONTAINER_RESULTS_DIRECTORY" "$TEST_RESULTS_DIRECTORY"
 
       # Includes the TRX test results and the Cobertura coverage reports, which sonar-upload imports
       - name: Upload test results
