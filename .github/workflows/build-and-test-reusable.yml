@@ -68,7 +68,7 @@ jobs:
         run: dotnet build --no-restore --configuration ${{ env.CONFIGURATION }}
 
       - name: Test
-        run: dotnet test --no-build --configuration ${{ env.CONFIGURATION }} --collect:"XPlat Code Coverage" --results-directory ${{ env.TEST_RESULTS_DIRECTORY }}
+        run: dotnet test --no-build --configuration ${{ env.CONFIGURATION }}
 
       - name: Set artifact name
         id: set_name
