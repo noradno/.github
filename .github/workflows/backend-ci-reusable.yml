@@ -98,7 +98,8 @@ env:
   SHARED_NETWORK_NAME: ${{ inputs.docker-network-name }}
   # Artifact with the SonarScanner for .NET state between its begin and end steps, handed from sonar-scan to sonar-upload
   SONAR_ANALYSIS_ARTIFACT_NAME: sonar-analysis
-  # Analyzer plugins and the JRE, which the scanner downloads from the server
+  # Analyzer plugins, the JRE and the scanner engine, which the scanner downloads from the server
+  # (keyed by the resolved JRE and engine; see sonar-scan)
   SONAR_CACHE_KEY_PREFIX: sonar-
   SONAR_CACHE_PATH: ~/.sonar/cache
   # The scanner tool itself, installed under the runner's temp directory and cached per version
@@ -167,6 +168,8 @@ jobs:
     permissions:
       contents: read
       packages: read # Private NuGet packages during restore
+    outputs:
+      sonar-cache-key: ${{ steps.sonar-cache-key.outputs.key }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -198,12 +201,15 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ env.NUGET_CACHE_KEY_PREFIX }}
 
-      - name: Cache SonarCloud packages
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      # Only restored here; it's saved after the begin step, under a key for the JRE and engine that step resolved
+      - name: Restore SonarCloud packages
+        id: restore-sonar-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ${{ env.SONAR_CACHE_PATH }}
-          key: ${{ runner.os }}-${{ env.SONAR_CACHE_KEY_PREFIX }}${{ env.SONAR_SCANNER_VERSION }}
+          key: ${{ runner.os }}-${{ env.SONAR_CACHE_KEY_PREFIX }}${{ env.SONAR_SCANNER_VERSION }}-
           restore-keys: |
+            ${{ runner.os }}-${{ env.SONAR_CACHE_KEY_PREFIX }}${{ env.SONAR_SCANNER_VERSION }}-
             ${{ runner.os }}-${{ env.SONAR_CACHE_KEY_PREFIX }}
 
       # No restore-keys: another version in the tool path would make the install fail as already installed
@@ -242,6 +248,25 @@ jobs:
             "${args[@]}" \
             "/d:sonar.cs.cobertura.reportsPaths=$RUNNER_TEMP/$TEST_RESULTS_DIRECTORY/**/$TESTS_COVERAGE_OUTPUT_FILE_NAME" \
             "/d:sonar.token=$SONAR_TOKEN"
+
+      # The begin step resolves the JRE and scanner engine the server currently serves, downloads them into the Sonar cache
+      # when missing, and stores their absolute paths in the analysis config, which the end step in sonar-upload runs.
+      # The server updates them independently of the scanner version, so the key is derived from those paths, which
+      # contain the files' SHA-256. A new JRE or engine is then saved under a new key instead of being lost on a cache hit,
+      # and sonar-upload restores exactly the cache that has them.
+      - name: Compute SonarCloud cache key
+        id: sonar-cache-key
+        run: |
+          paths=$(grep -oE '<(JavaExePath|EngineJarPath)>[^<]*' .sonarqube/conf/SonarQubeAnalysisConfig.xml || true)
+          hash=$(sha256sum <<< "$paths" | cut -c1-16)
+          echo "key=$RUNNER_OS-$SONAR_CACHE_KEY_PREFIX$SONAR_SCANNER_VERSION-$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Save SonarCloud packages
+        if: steps.restore-sonar-cache.outputs.cache-matched-key != steps.sonar-cache-key.outputs.key
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ env.SONAR_CACHE_PATH }}
+          key: ${{ steps.sonar-cache-key.outputs.key }}
 
       - name: Build
         run: |
@@ -312,13 +337,15 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Cache SonarCloud packages
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      # The end step only runs the JRE and scanner engine at the paths in the analysis config and doesn't download them,
+      # so it needs the exact cache sonar-scan saved them in. Without them, Java exits at once and the scanner fails
+      # with "Pipe is broken" while writing the analysis properties to its input.
+      - name: Restore SonarCloud packages
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ${{ env.SONAR_CACHE_PATH }}
-          key: ${{ runner.os }}-${{ env.SONAR_CACHE_KEY_PREFIX }}${{ env.SONAR_SCANNER_VERSION }}
-          restore-keys: |
-            ${{ runner.os }}-${{ env.SONAR_CACHE_KEY_PREFIX }}
+          key: ${{ needs.sonar-scan.outputs.sonar-cache-key }}
+          fail-on-cache-miss: true
 
       # No restore-keys: another version in the tool path would make the install fail as already installed
       - name: Cache SonarScanner for .NET
