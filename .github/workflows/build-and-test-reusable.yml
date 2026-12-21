@@ -19,7 +19,6 @@ permissions:
   packages: read
 
 env:
-  TEST_RESULTS_DIRECTORY: "TestResults"
   CONFIGURATION: "Release"
 
 jobs:
@@ -69,16 +68,3 @@ jobs:
 
       - name: Test
         run: dotnet test --no-build --configuration ${{ env.CONFIGURATION }}
-
-      - name: Set artifact name
-        id: set_name
-        env:
-          DOTNET_BUILD_VERSION: ${{ inputs.dotnet-build-version }}
-        run: echo "artifact_name=test-results-$(echo "$DOTNET_BUILD_VERSION" | sed 's/\./-/g')" >> $GITHUB_OUTPUT
-
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ${{ steps.set_name.outputs.artifact_name }}
-          path: ${{ env.TEST_RESULTS_DIRECTORY }}
