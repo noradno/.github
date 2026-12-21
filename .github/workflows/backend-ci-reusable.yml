@@ -443,7 +443,7 @@ jobs:
         run: |
           nohup bash -c '
             docker compose \
-              --profile "$COMPOSE_DATABASE_PROFILE" \
+              --profile "$COMPOSE_API_DATABASE_PROFILE" \
               --profile "$COMPOSE_TEST_DEPENDENCIES_PROFILE" \
               up --detach
             # Written to a temporary file first, so the wait step never reads a partly written exit code

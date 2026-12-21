@@ -58,9 +58,12 @@ project_key_set=false
 host_url_set=false
 
 # The || handles a last line without a trailing newline
-while IFS='=' read -r key value || [[ -n "$key" ]]; do
-  key=$(trim "$key")
-  value=$(trim "${value:-}")
+while IFS= read -r line || [[ -n "$line" ]]; do
+  key=$(trim "${line%%=*}")
+  value=""
+  if [[ "$line" == *=* ]]; then
+    value=$(trim "${line#*=}")
+  fi
   case "$key" in
     '' | '#'* | '!'*) ;;
     sonar.projectKey) project_key_set=true; printf '/k:%s\n' "$value" ;;
