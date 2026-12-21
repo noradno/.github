@@ -392,12 +392,11 @@ jobs:
           fetch-depth: 1
 
       # GitHub-hosted runners ship Docker with the classic overlay2 image store, so switch to the containerd image store.
+      # Per 21.12.2026, all norad-gh-runner-granma runners are GitHub-hosted and Linux based.
       # Restarting the daemon stops running containers and hides images pulled into the old store,
       # so this must run before any Docker resources are created or images are pulled.
-      # Only the containerd image store can export the registry cache,
-      # Self-hosted runners are left as configured; the check step below falls back to a docker-container builder.
+      # Only the containerd image store can export the registry cache
       - name: Enable containerd image store
-        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
         run: |
           config=/etc/docker/daemon.json
           merged=$(mktemp)

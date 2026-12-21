@@ -37,7 +37,7 @@ This repository also contains reusable workflows that can be called by other rep
 
 **File:** `.github/workflows/build-and-test-reusable.yml`
 
-This workflow builds, tests, and collects code coverage for a .NET project. It can optionally authenticate to the private GitHub Packages NuGet registry.
+This workflow builds and tests for a .NET project. It can optionally authenticate to the private GitHub Packages NuGet registry.
 
 #### Inputs
 
